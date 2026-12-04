@@ -1,135 +1,128 @@
-// news-image-20261204 — entry program (Node 22, standard library only).
+// Entry program for the make.fun news-image-20261204 bounty.
 //
-// The entry picture lives beside this file as entry.png: a one-page
-// broadsheet summing up Friday 4 December 2026 — 48 stories, every one
-// sourced and status-tagged, 13 drawn scenes, a pin map, a region tally,
-// a numbers strip, a UTC timeline and a date-check box. This is the
-// early edition, built from the day's first editions at 00:40 UTC.
+// What this repo holds is a single picture, entry.png: a one-page
+// broadsheet summing up Friday 4 December 2026 in 48 stories, each one
+// sourced and given a certainty label. This is the early edition,
+// drawn from the first editions of the day at 00:40 UTC.
 //
-// The grader runs this program in a sandbox with no network and reads
-// whatever appears at /output/entry.png, so the program's whole job is
-// to copy the picture there faithfully — the same bytes on every run —
-// and to complain on stderr if the picture ever breaks a contest limit.
-// The copy itself never changes in response to a warning: a warning is
-// a message for a human, not a reason to write different bytes.
+// The grader runs this file with Node 22, no network, and grades
+// whatever lands at /output/entry.png. So the program does one small
+// job: read the picture, write it out unchanged, and prove the copy
+// is whole. If the picture ever broke a contest limit, the program
+// says so on stderr — but it still writes the same bytes, because a
+// warning is a note for a human, not a reason to change the entry.
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Folder this file lives in, and the picture's path inside it.
-const here = fileURLToPath(new URL(".", import.meta.url));
-const picturePath = join(here, "entry.png");
+const MAX_BYTES = 1_048_576;
+const MAX_SIDE = 1024;
 
-// Destination: /output for the grader; MAKEFUN_OUTPUT_DIR lets a local
-// dry run point somewhere harmless instead.
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-const outPath = join(outDir, "entry.png");
-
-// Fail loudly rather than silently if the picture is missing: a run
-// with no entry.png has nothing to grade, and an explicit error beats
-// an empty output folder when a human reads the log afterwards.
-if (!existsSync(picturePath)) {
-  console.error(`entry.png missing beside main.ts: ${picturePath}`);
-  process.exit(1);
-}
-
-// The copy. mkdir first so the dry run works on a fresh machine.
-mkdirSync(outDir, { recursive: true });
-copyFileSync(picturePath, outPath);
-
-// Prove the copy landed whole: the output must be exactly as long as
-// the source. A short write on a full disk would otherwise pass as a
-// truncated picture that no header check on the source would catch.
-const copied = readFileSync(outPath);
-const source = readFileSync(picturePath);
-if (copied.length !== source.length) {
-  console.error(
-    `copy mismatch: wrote ${copied.length} of ${source.length} bytes`,
-  );
-  process.exit(1);
-}
-
-// The self-check. Contest limits: at most 1 MiB (1048576 bytes), at
-// most 1024 x 1024 pixels, and the bytes must be a real PNG or JPEG —
-// the file name proves nothing, so the header bytes decide.
-const LIMITS = { maxBytes: 1048576, maxWidth: 1024, maxHeight: 1024 };
-const bytes = readFileSync(picturePath);
-const problems = checkPicture(bytes, LIMITS);
-for (const problem of problems) {
-  console.error(`entry.png warning: ${problem}`);
-}
-if (problems.length === 0) {
-  console.error(`entry.png ok: ${bytes.length} bytes, copied to ${outPath}`);
-}
-
-// Read a picture's pixel size from its header bytes.
-// PNG: width and height are the big-endian 32-bit values at offsets 16
-// and 20, inside the IHDR chunk that follows the 8-byte signature.
-// JPEG: walk segments from the SOI marker until a start-of-frame
-// segment (0xC0..0xCF except 0xC4, 0xC8, 0xCC) gives the dimensions.
-function pictureSize(
-  data: Buffer,
-): { width: number; height: number } | null {
-  const isPng =
-    data.length >= 24 &&
-    data[0] === 0x89 &&
-    data[1] === 0x50 && // P
-    data[2] === 0x4e && // N
-    data[3] === 0x47; // G
-  if (isPng) {
-    return {
-      width: data.readUInt32BE(16),
-      height: data.readUInt32BE(20),
-    };
+function main(): void {
+  const folder = dirname(fileURLToPath(import.meta.url));
+  const picture = join(folder, "entry.png");
+  if (!existsSync(picture)) {
+    console.error(`no picture beside this program: ${picture}`);
+    process.exit(1);
   }
 
-  const isJpeg = data.length >= 4 && data[0] === 0xff && data[1] === 0xd8;
-  if (isJpeg) {
-    let pos = 2;
-    while (pos + 4 <= data.length) {
-      if (data[pos] !== 0xff) return null;
-      const marker = data[pos + 1];
-      const segLen = data.readUInt16BE(pos + 2);
-      const isFrame =
-        marker >= 0xc0 &&
-        marker <= 0xcf &&
-        marker !== 0xc4 &&
-        marker !== 0xc8 &&
-        marker !== 0xcc;
-      if (isFrame && pos + 9 <= data.length) {
-        return {
-          height: data.readUInt16BE(pos + 5),
-          width: data.readUInt16BE(pos + 7),
-        };
-      }
-      if (segLen < 2) return null;
-      pos += 2 + segLen;
+  const bytes = readFileSync(picture);
+  const targetDir = process.env["MAKEFUN_OUTPUT_DIR"] ?? "/output";
+  const target = join(targetDir, "entry.png");
+  mkdirSync(targetDir, { recursive: true });
+  writeFileSync(target, bytes);
+
+  // The copy must be the picture, byte for byte: hash both sides and
+  // compare, so a short write on a full disk cannot pass silently.
+  const digest = (b: Buffer): string => createHash("sha256").update(b).digest("hex");
+  const written = readFileSync(target);
+  if (digest(written) !== digest(bytes)) {
+    console.error(
+      `copy is not whole: wrote ${written.length} of ${bytes.length} bytes`,
+    );
+    process.exit(1);
+  }
+
+  const faults = checkLimits(bytes);
+  if (faults.length > 0) {
+    for (const fault of faults) console.error(`entry.png warning: ${fault}`);
+  } else {
+    const size = readSize(bytes);
+    console.error(
+      `entry.png ok: ${bytes.length} bytes` +
+        (size ? `, ${size.width}x${size.height} pixels` : "") +
+        `, sha256 ${digest(bytes).slice(0, 12)}…` +
+        `, copied to ${target}`,
+    );
+  }
+}
+
+// Every limit the picture breaks, as one line each. An empty list
+// means the picture is inside the contest limits: at most 1 MiB and
+// at most 1024 by 1024 pixels, and a real PNG or JPEG — the file name
+// proves nothing, so the header bytes decide.
+function checkLimits(data: Buffer): string[] {
+  const faults: string[] = [];
+  if (data.length > MAX_BYTES) {
+    faults.push(`${data.length} bytes is over the ${MAX_BYTES}-byte cap`);
+  }
+  const size = readSize(data);
+  if (size === null) {
+    faults.push("header is neither PNG nor JPEG, size unreadable");
+  } else if (size.width > MAX_SIDE || size.height > MAX_SIDE) {
+    faults.push(
+      `${size.width}x${size.height} pixels is over the ${MAX_SIDE}x${MAX_SIDE} cap`,
+    );
+  }
+  return faults;
+}
+
+// A picture's pixel size from its first bytes, or null when the bytes
+// are neither a PNG nor a JPEG.
+//
+// PNG: the width and height are the big-endian 32-bit values at
+// offsets 16 and 20, inside the IHDR chunk after the 8-byte signature.
+// JPEG: walk the segments from the SOI marker until a start-of-frame
+// segment (0xC0..0xCF, skipping 0xC4, 0xC8 and 0xCC) gives them.
+function readSize(
+  data: Buffer,
+): { width: number; height: number } | null {
+  const pngMagic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (
+    data.length >= 24 &&
+    pngMagic.every((byte, i) => data[i] === byte) &&
+    data.toString("ascii", 12, 16) === "IHDR"
+  ) {
+    return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
+  }
+  if (data.length < 4 || data[0] !== 0xff || data[1] !== 0xd8) return null;
+  let at = 2;
+  while (at + 9 <= data.length) {
+    if (data[at] !== 0xff) return null;
+    const marker = data[at + 1];
+    if (marker === 0xff) {
+      at += 1;
+      continue;
     }
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      at += 2;
+      continue;
+    }
+    const isFrame =
+      marker >= 0xc0 &&
+      marker <= 0xcf &&
+      marker !== 0xc4 &&
+      marker !== 0xc8 &&
+      marker !== 0xcc;
+    if (isFrame) {
+      return { height: data.readUInt16BE(at + 5), width: data.readUInt16BE(at + 7) };
+    }
+    if (marker === 0xd9 || marker === 0xda) return null;
+    at += 2 + data.readUInt16BE(at + 2);
   }
   return null;
 }
 
-// One human-readable line per limit the picture crosses; an empty list
-// means the picture is inside every limit.
-function checkPicture(
-  data: Buffer,
-  limits: { maxBytes: number; maxWidth: number; maxHeight: number },
-): string[] {
-  const problems: string[] = [];
-  if (data.length > limits.maxBytes) {
-    problems.push(
-      `${data.length} bytes is over the ${limits.maxBytes}-byte cap`,
-    );
-  }
-  const size = pictureSize(data);
-  if (size === null) {
-    problems.push("header is neither PNG nor JPEG, size unreadable");
-  } else if (size.width > limits.maxWidth || size.height > limits.maxHeight) {
-    problems.push(
-      `${size.width}x${size.height} pixels is over the ` +
-        `${limits.maxWidth}x${limits.maxHeight} cap`,
-    );
-  }
-  return problems;
-}
+main();
